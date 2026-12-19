@@ -1,0 +1,36 @@
+
+================================================================
+1. 合成手型识别（classify / classify_v2）
+================================================================
+  [OK]  make_hand(fist        ) -> classify=fist         classify_v2=fist
+  [OK]  make_hand(victory     ) -> classify=victory      classify_v2=victory
+  [OK]  make_hand(open_palm   ) -> classify=open_palm    classify_v2=open_palm
+  [OK]  make_hand(thumb_up    ) -> classify=thumb_up     classify_v2=thumb_up
+  [OK]  make_hand(ok          ) -> classify=ok           classify_v2=ok
+  [OK]  make_hand(point_left  ) -> classify=point_left   classify_v2=point_left
+  [OK]  make_hand(point_right ) -> classify=point_right  classify_v2=point_right
+  [OK]  make_hand(bend_index  ) -> classify=unknown      classify_v2=bend_index
+  [OK]  make_hand(middle_up   ) -> classify=unknown      classify_v2=middle_up
+  [OK]  classify(None) -> unknown
+  [OK]  残缺关键点(5点) -> unknown
+
+================================================================
+2. 防误触四道关卡（GestureDecisionEngine）
+================================================================
+  [OK]  无手静默：连续10帧无手，动作数=0
+  [OK]  稳定帧：单帧 open_palm 不触发
+  [OK]  稳定帧：连续 6 帧后触发 -> ['rate_100']
+  [OK]  双手确认：翻页手势但无 OK 确认手 -> 被拦截
+  [OK]  双手确认：翻页手势 + OK 确认手 -> 放行 -> ['next_page']
+  [OK]  冷却：触发后 0.1s 内重复手势不再触发
+
+================================================================
+3. 输出动作名校验（契约 B）
+================================================================
+  [OK]  本脚本产生的动作名全部在契约 B 中
+
+================================================================
+汇总
+================================================================
+  通过 18 / 18 项
+  算法层自测通过，可把本页截图交组长。
