@@ -1,97 +1,130 @@
 # -*- coding: utf-8 -*-
-"""生成合成演示视频 demo_video.mp4（无需摄像头）。
-
-左侧绘制合成手型骨架，右侧为被控场景，完整走一遍手势脚本：
-翻页(含双手确认) → 播放/暂停 → 音量 → 静音 → 计时 → 切场景。
-用途：无摄像头环境的现场演示备份 + 录屏作业素材。
-运行：py -3.9 make_demo_video.py
-"""
-import time
+"""离线生成 Qt 版合成演示，默认另存为 backend_demo.webm，保留两份原素材。"""
+import argparse
+from pathlib import Path
 
 import cv2
 import numpy as np
 
-from gesture_core import make_hand, classify
-from controller import GestureDecisionEngine
-from scenes import PresentationScene, MediaScene
+from controller import GestureDecisionEngine, QT_GESTURE_MAP
+from gesture_core import classify_v2, continuous_direction, make_hand, palm_horizontal
+from main import draw_hand
+from scenes import SceneController
 from ui import draw_text
-from main import draw_hand, pick_hands, GESTURE_CN, ACTION_CN
 
 FPS = 30
-W, H, HUD_H = 1280, 720, 150
-VW, VH = W // 2, H - HUD_H
+W, H = 1280, 720
+DEFAULT_OUTPUT = Path(__file__).with_name("backend_demo.webm")
 
-# (主手势, 确认手, 持续秒数, 旁白)
+# 每段的合成手型、帧数、说明。短暂握拳和稳定握拳使用同一套防误触参数。
 SCRIPT = [
-    (None, None, 1.0, "无手 => 静默，不产生动作"),
-    ("point_right", "ok", 1.2, "右指 + 另一手OK => 下一页"),
-    ("point_right", "ok", 1.2, "再次右指 + OK => 下一页"),
-    ("point_right", None, 1.0, "只有右指、无确认手 => 被拦截"),
-    ("point_left", "ok", 1.2, "左指 + OK => 上一页"),
-    ("open_palm", None, 0.8, "张掌 => 播放/暂停"),
-    ("victory", None, 1.2, "剪刀手按住 => 音量持续+"),
-    ("thumb_up", None, 1.2, "拇指朝上按住 => 音量持续-"),
-    ("fist", None, 0.8, "握拳 => 静音切换"),
-    ("point_up", None, 0.8, "单指上 => 计时开关"),
-    ("open_palm", None, 0.8, "张掌 => 暂停"),
+    (None, 45, "无手静默   /   等待手势"),
+    ("fist", 6, "短暂握拳   /   尚未稳定"),
+    (None, 45, "握拳只有 6 帧，被稳定帧过滤"),
+    ("point_right", 42, "食指向右   /   Qt 版不触发翻页"),
+    ("point_left", 42, "食指向左   /   Qt 版不触发翻页"),
+    ("open_palm", 75, "张掌向右挥   /   下一页"),
+    ("ok", 60, "OK   /   打开本地视频并播放"),
+    ("fist", 51, "稳定握拳   /   暂停播放"),
+    ("victory", 54, "剪刀手   /   开始计时"),
+    ("fist", 54, "再次握拳   /   继续播放"),
+    ("bend_index", 48, "弯食指   /   0.50 倍速"),
+    ("bend_middle", 48, "弯中指   /   0.75 倍速"),
+    ("bend_ring", 48, "弯无名指   /   1.25 倍速"),
+    ("bend_pinky", 48, "弯小指   /   1.50 倍速"),
+    ("open_palm", 48, "静止张掌   /   恢复原速"),
+    ("middle_up", 54, "竖中指   /   向上调节音量"),
+    ("thumb_up", 45, "竖拇指   /   横向拖动进度由 Qt 处理"),
+    ("index_up", 42, "食指向上   /   调高亮度由 Qt 处理"),
+    ("index_down", 42, "食指向下   /   调低亮度由 Qt 处理"),
+    ("victory", 60, "剪刀手   /   停止计时，保留用时"),
+    (None, 45, "演示结束   /   无手时保持当前状态"),
 ]
 
 
-def main():
-    scenes = {"presentation": PresentationScene(), "media": MediaScene()}
-    mode = "presentation"
-    engine = GestureDecisionEngine(clock=time.monotonic)
-    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-    out = cv2.VideoWriter("demo_video.mp4", fourcc, FPS, (W, H))
-    if not out.isOpened():
-        print("无法创建视频文件")
-        return 1
-    last_action, caption = "-", "合成演示：手势控制无接触演示/媒体控制器"
+def simulate():
+    """视频时钟由帧号推进，编码速度不影响冷却时间与计时器。"""
+    frame_no = 0
+
+    def clock():
+        return frame_no / FPS
+
+    scenes = SceneController(clock)
+    engine = GestureDecisionEngine(stable_frames=12, cooldown=2.0, clock=clock,
+                                   require_confirm=False, gesture_map=QT_GESTURE_MAP)
+    for step, (shape, count, caption) in enumerate(SCRIPT, 1):
+        swipe = shape == "open_palm" and scenes.current is scenes.slides
+        previous = None
+        for i in range(count):
+            dx = min(0.4, max(0, i - 14) * 0.012) if swipe else 0
+            hand = make_hand(shape, cx=0.35 if swipe else 0.53, cy=0.73,
+                             scale=0.38, dx=dx) if shape else None
+            gesture = classify_v2(hand)
+            actions = engine.update(gesture)
+            # QT_GESTURE_MAP 继承的拇指降音量在 Qt 中被忽略，改由拖动进度处理。
+            if gesture == "thumb_up":
+                actions = [a for a in actions if a != "volume_down"]
+            # 仅为离线脚本模拟一次集成层右挥事件，实际翻页判定仍归 qt_app.py。
+            if swipe and i == 15 and palm_horizontal(hand, previous) > 0.012:
+                actions.append("next_page")
+            if gesture == "middle_up" and i >= 12 and i % 6 == 0:
+                if continuous_direction(hand, gesture) > 0:
+                    actions.append("volume_up")
+            for action in actions:
+                scenes.handle(action)
+            yield frame_no, step, caption, hand, gesture, actions, scenes
+            previous = hand
+            frame_no += 1
+
+
+def render(frame_no, step, caption, hand, gesture, actions, scenes):
+    canvas = np.full((H, W, 3), (35, 26, 19), np.uint8)
+    left = canvas[130:650, 24:624]
+    right = canvas[130:650, 640:1256]
+    left[:] = (53, 42, 30)
+    for x in range(20, 600, 40):
+        for y in range(20, 520, 40):
+            cv2.circle(left, (x, y), 1, (85, 74, 57), -1)
+    if hand:
+        draw_hand(left, hand, left.shape[1], left.shape[0], (146, 236, 90))
+    scenes.current.draw(right, right.shape[1], right.shape[0])
+    state = scenes.snapshot()
+    draw_text(canvas, "手势控制   /   离线合成演示", (32, 44), 0.85, (170, 229, 115))
+    draw_text(canvas, caption, (32, 103), 1.24)
+    draw_text(canvas, "%02d / %02d" % (step, len(SCRIPT)), (1090, 88), 1.05)
+    draw_text(canvas, "识别   " + (gesture if hand else "无手"), (32, 694), 0.87)
+    draw_text(canvas, "%s    第 %d 页    音量 %d%%    %.2fx" % (
+        state["scene"], state["page"], state["volume"], state["rate"]),
+        (656, 694), 0.85, (170, 229, 115))
+    progress = (frame_no + 1) / sum(item[1] for item in SCRIPT)
+    cv2.rectangle(canvas, (0, H - 5), (int(progress * W), H), (170, 229, 115), -1)
+    return canvas
+
+
+def generate(output):
+    output = Path(output).resolve()
+    for original in ("demo_video.mp4", "demo_video.webm"):
+        source = Path(__file__).with_name(original)
+        if output == source.resolve() or (output.exists() and source.exists() and output.samefile(source)):
+            raise ValueError("禁止覆盖仓库内置演示素材，请使用其他文件名")
+    codecs = {".webm": "VP90", ".mp4": "mp4v"}
+    if output.suffix.lower() not in codecs:
+        raise ValueError("仅支持 .webm 或 .mp4 输出")
+    codec = codecs[output.suffix.lower()]
+    writer = cv2.VideoWriter(str(output), cv2.VideoWriter_fourcc(*codec), FPS, (W, H))
+    if not writer.isOpened():
+        raise RuntimeError("无法创建视频，请检查编码器或输出目录")
     total = 0
-    for gi, (g, sec, dur, note) in enumerate(SCRIPT):
-        if gi == 5:  # 脚本中段切换到媒体场景
-            mode = "media"
-            caption = "按 2 切换到媒体控制场景"
-        n = int(dur * FPS)
-        for f in range(n):
-            canvas = np.zeros((H, W, 3), np.uint8)
-            cam = np.zeros((VH, VW, 3), np.uint8)
-            cv2.rectangle(cam, (0, 0), (VW, VH), (40, 40, 40), -1)
-            gests = []
-            if g:
-                lm = make_hand(g, cx=0.5, cy=0.72, scale=0.22)
-                draw_hand(cam, lm, VW, VH, (0, 255, 0))
-                gests.append(classify(lm))
-            if sec:
-                lm2 = make_hand(sec, cx=0.82, cy=0.75, scale=0.14)
-                draw_hand(cam, lm2, VW, VH, (0, 200, 255))
-                gests.append(classify(lm2))
-            primary, secondary = pick_hands(gests)
-            for a in engine.update(primary, secondary):
-                scenes[mode].handle(a)
-                last_action = ACTION_CN.get(a, a)
-                caption = note
-            canvas[HUD_H:, :VW] = cam
-            sc = np.zeros((VH, VW, 3), np.uint8)
-            scenes[mode].draw(sc, VW, VH)
-            canvas[HUD_H:, VW:] = sc
-            lines = [
-                "模式：%s  主手势：%s  确认手：%s" % (
-                    scenes[mode].name, GESTURE_CN.get(primary, "无手"),
-                    GESTURE_CN.get(secondary, "无")),
-                "最近动作：%s    合成手型演示（无摄像头）" % last_action,
-                caption,
-            ]
-            y = 40
-            for ln in lines:
-                draw_text(canvas, ln, (20, y), 0.75, (255, 255, 255))
-                y += 40
-            out.write(canvas)
+    try:
+        for sample in simulate():
+            writer.write(render(*sample))
             total += 1
-    out.release()
-    print("已生成 demo_video.mp4，共 %d 帧（约 %.1f 秒）" % (total, total / FPS))
-    return 0
+    finally:
+        writer.release()
+    print("已生成 %s，共 %d 帧，%.1f 秒" % (output, total, total / FPS))
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    generate(parser.parse_args().output)
