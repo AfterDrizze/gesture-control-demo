@@ -1,0 +1,473 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>手势控制无接触演示 · 网页界面</title>
+<!--
+  前端（组员二）主页面 · 契约见根目录 CONTRACT.md 契约 C
+  本页完全自包含，直接由 Qt WebEngine 或浏览器本地打开，不依赖网络与任何外部资源。
+  暴露全局对象 window.gestureUI：setState / setHud / togglePlay / seek /
+  setVolume / setRate / loadVideo，供集成层 page().runJavaScript(...) 调用。
+  保留 <video id="v">，兼容 qt_app.py 现有的 js_seek/js_volume/js_rate/js_toggle_play/js_src 注入。
+-->
+<style>
+  :root{
+    --bg:#ffffff; --page:#f6f7f8; --panel:#ffffff; --line:#e3e5e7;
+    --text:#18191c; --sub:#61666d; --faint:#9499a0;
+    --pink:#fb7299; --pink-bg:#fff0f5; --pink-line:#ffc9da;
+    --blue:#00aeec; --blue-bg:#eaf7fe; --blue-line:#bfe6fa;
+    --radius:8px;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--text);
+    font-family:"Microsoft YaHei","PingFang SC","Noto Sans CJK SC",system-ui,sans-serif;font-size:14px}
+  .app{height:100%;display:flex;flex-direction:column;gap:8px;padding:10px 12px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius)}
+
+  /* 顶部导航 + 状态栏：白底 + 粉色/蓝色点缀 */
+  .hud{display:flex;align-items:center;gap:12px;padding:8px 12px;flex:none;
+    box-shadow:0 1px 5px rgba(0,0,0,.035)}
+  .brand{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:700;white-space:nowrap}
+  .brand .dot{width:8px;height:8px;border-radius:50%;background:var(--pink);flex:none}
+  .brand .badge{font-size:11px;font-weight:500;color:var(--pink);background:var(--pink-bg);
+    border:1px solid var(--pink-line);border-radius:4px;padding:2px 7px}
+  .metrics{display:flex;flex:1;gap:6px;min-width:0;justify-content:flex-end}
+  .metric{flex:0 1 150px;min-width:0;background:var(--page);border:1px solid var(--line);
+    border-radius:6px;padding:4px 8px;display:flex;flex-direction:column;gap:2px}
+  .metric .label{font-size:11px;color:var(--faint)}
+  .metric .value{font-size:13px;font-weight:600;color:var(--text);
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .metric .value.accent{color:var(--pink)}
+  .metric .value.blue{color:var(--blue)}
+  .metric .value.amber{color:var(--pink)}
+  .metric .value small{font-size:11px;color:var(--faint);font-weight:400;margin-left:4px}
+
+  /* 主区 */
+  .stage{flex:1;min-height:0;display:flex;flex-direction:column;gap:8px}
+  .scene-tabs{display:flex;align-items:center;gap:8px;flex:none;padding:0 2px}
+  .tab{border:1px solid var(--line);background:var(--panel);color:var(--sub);border-radius:6px;
+    padding:5px 16px;font-size:13px}
+  .tab.active{border-color:var(--pink-line);color:var(--pink);background:var(--pink-bg);font-weight:600}
+  .scene-name{font-size:12px;color:var(--sub);margin-left:auto}
+  .scene-name b{color:var(--text);font-weight:600}
+  .panels{flex:1;min-height:0;display:grid;grid-template-columns:1fr 1.25fr;gap:8px}
+  .panel{display:flex;flex-direction:column;min-height:0;overflow:hidden}
+  .panel-head{display:flex;align-items:center;gap:10px;padding:9px 14px;border-bottom:1px solid var(--line);
+    font-size:13px;font-weight:600;flex:none}
+  .panel-head:before{content:"";width:3px;height:13px;border-radius:2px;background:var(--pink)}
+  .panel-head .hint{margin-left:auto;font-size:11px;color:var(--faint);font-weight:400}
+  .slides-body{flex:1;min-height:0;padding:18px 20px;display:flex;flex-direction:column;justify-content:center;
+    align-items:center;text-align:center;gap:10px;
+    background:linear-gradient(180deg,#ffffff 0%,#fff8fa 100%)}
+  .slide-no{font-size:56px;font-weight:800;line-height:1;color:var(--pink);letter-spacing:-2px}
+  .slide-label{font-size:17px;font-weight:600}
+  .slide-total{font-size:12px;color:var(--pink);background:var(--pink-bg);
+    border:1px solid var(--pink-line);border-radius:999px;padding:2px 12px}
+  .slide-note{margin-top:12px;font-size:12px;color:var(--sub);line-height:1.8}
+  .slide-note kbd{background:var(--page);border:1px solid var(--line);border-radius:4px;
+    padding:1px 5px;font-family:inherit;color:var(--text)}
+
+  /* 播放器：视频区保持黑底，外围白底卡片 */
+  .video-wrap{flex:1;min-height:0;background:#000;position:relative;display:flex;align-items:center;justify-content:center}
+  video{width:100%;height:100%;object-fit:contain;background:#000;display:block}
+  .video-tip{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);text-align:center;
+    color:#e8eef8;font-size:13px;line-height:1.8;pointer-events:none;display:none;
+    background:rgba(24,25,28,.84);border:1px solid rgba(255,255,255,.16);border-radius:8px;padding:10px 18px}
+  .player-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;
+    border-top:1px solid var(--line);font-size:12px;flex:none;background:var(--page)}
+  .pill{background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:3px 10px;color:var(--sub)}
+  .pill b{color:var(--text);font-weight:600}
+  .pill.on{border-color:var(--pink-line);color:var(--pink);background:var(--pink-bg)}
+  .pill.on b{color:var(--pink)}
+
+  /* 底部控制区 */
+  .controls{flex:none;display:flex;flex-direction:column;gap:6px;padding:8px 10px}
+  .group{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+  .group-title{font-size:10px;color:var(--faint);margin-right:4px;white-space:nowrap}
+  button{font-family:inherit;font-size:11px;color:var(--text);background:var(--panel);
+    border:1px solid var(--line);border-radius:6px;padding:4px 7px;cursor:pointer;transition:.12s}
+  button:hover{border-color:var(--pink);color:var(--pink);background:var(--pink-bg)}
+  button:active{transform:translateY(1px)}
+  button.primary{border-color:var(--pink);color:#fff;background:var(--pink)}
+  button.primary:hover{background:#f25c8a;color:#fff}
+  button.synth{background:var(--page);border-color:var(--line)}
+  button.synth:hover{border-color:var(--blue);color:var(--blue);background:var(--blue-bg)}
+  input[type=range]{accent-color:var(--pink);width:70px;cursor:pointer}
+  .sep{width:1px;height:18px;background:var(--line);margin:0 3px}
+
+  @media (max-width:900px){
+    html,body{overflow:auto}
+    .app{height:auto;min-height:100%}
+    .hud{flex-direction:column;align-items:stretch}
+    .metrics{flex-wrap:wrap}
+    .metric{min-width:120px}
+    .panels{grid-template-columns:1fr}
+    .panel{min-height:240px}
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- 顶部状态栏：由 window.gestureUI.setHud() 更新 -->
+  <header class="hud card">
+    <div class="brand"><span class="dot"></span>手势控制 · 无接触演示<span class="badge">本地运行</span></div>
+    <div class="metrics">
+      <div class="metric"><span class="label">主手势</span><span class="value blue" id="hud-primary">—</span></div>
+      <div class="metric"><span class="label">确认手</span><span class="value" id="hud-secondary">—</span></div>
+      <div class="metric"><span class="label">最近动作</span><span class="value accent" id="hud-action">—</span></div>
+      <div class="metric"><span class="label">防误触</span><span class="value amber" id="hud-protect">—</span></div>
+      <div class="metric"><span class="label">FPS</span><span class="value" id="hud-fps">0.0</span></div>
+    </div>
+  </header>
+
+  <!-- 被控场景：由 window.gestureUI.setState() 更新 -->
+  <main class="stage">
+    <div class="scene-tabs">
+      <span class="tab" id="tab-slide">演示翻页</span>
+      <span class="tab" id="tab-media">媒体控制</span>
+      <span class="scene-name">当前场景：<b id="scene-name">—</b></span>
+    </div>
+    <div class="panels">
+      <section class="panel card" id="slide-panel">
+        <div class="panel-head"><span>幻灯片区</span><span class="hint" id="slide-status">第 0 页</span></div>
+        <div class="slides-body">
+          <div class="slide-no" id="slide-no">1</div>
+          <div class="slide-label" id="slide-scene">等待状态注入</div>
+          <div class="slide-total" id="slide-total">演示翻页场景</div>
+          <div class="slide-note">
+            张掌向右挥 = 下一页 · 稳定帧 + 右移阈值 + 冷却防误触<br>
+            左侧摄像头骨架由 Qt 绘制，本页只负责被控场景与状态栏
+          </div>
+        </div>
+      </section>
+      <section class="panel card" id="media-panel">
+        <div class="panel-head"><span>媒体播放器</span><span class="hint">本地视频 · VP8/VP9 webm</span></div>
+        <div class="video-wrap">
+          <video id="v" controls playsinline preload="metadata"></video>
+          <div class="video-tip" id="video-tip">尚未加载本地视频<br>点击底部「打开演示视频」或做 OK 手势</div>
+        </div>
+        <div class="player-bar">
+          <span class="pill">播放 <b id="st-playing">否</b></span>
+          <span class="pill" id="pill-muted">静音 <b id="st-muted">否</b></span>
+          <span class="pill">音量 <b id="st-volume">65</b></span>
+          <span class="pill">倍速 <b id="st-rate">1.00x</b></span>
+          <span class="pill" id="pill-timer">计时 <b id="st-timer">00:00</b></span>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- 底部控制与合成手型演示按钮：无摄像头时也能演示链路 -->
+  <footer class="controls card">
+    <div class="group">
+      <span class="group-title">播放器控制</span>
+      <button type="button" class="primary" id="btn-play">播放 / 暂停</button>
+      <button type="button" id="btn-back">后退 5s</button>
+      <button type="button" id="btn-fwd">前进 5s</button>
+      <span class="sep"></span>
+      <span class="group-title">音量</span>
+      <input type="range" id="vol-range" min="0" max="100" value="65" aria-label="音量">
+      <span class="sep"></span>
+      <span class="group-title">倍速</span>
+      <button type="button" data-rate="0.5">0.5x</button>
+      <button type="button" data-rate="0.75">0.75x</button>
+      <button type="button" data-rate="1">1.0x</button>
+      <button type="button" data-rate="1.25">1.25x</button>
+      <button type="button" data-rate="1.5">1.5x</button>
+      <span class="sep"></span>
+      <button type="button" id="btn-timer">计时启停</button>
+      <button type="button" id="btn-video">打开演示视频</button>
+    </div>
+    <div class="group">
+      <span class="group-title">合成手型演示（亮度在左侧摄像头视图）</span>
+      <button type="button" class="synth" data-shape="ok">OK / 播放视频</button>
+      <button type="button" class="synth" data-shape="fist">握拳 / 播放暂停</button>
+      <button type="button" class="synth" data-shape="victory">剪刀手 / 计时</button>
+      <button type="button" class="synth" data-shape="open_palm">张掌右挥 / 下一页</button>
+      <button type="button" class="synth" data-shape="thumb_up">拇指 / 音量-</button>
+      <button type="button" class="synth" data-shape="index_up">食指上 / 亮度+</button>
+      <button type="button" class="synth" data-shape="index_down">食指下 / 亮度-</button>
+      <button type="button" class="synth" data-shape="middle_up">中指 / 音量+</button>
+      <button type="button" class="synth" data-shape="bend_index">弯食指 0.5x</button>
+      <button type="button" class="synth" data-shape="bend_middle">弯中指 0.75x</button>
+      <button type="button" class="synth" data-shape="bend_ring">弯无名指 1.25x</button>
+      <button type="button" class="synth" data-shape="bend_pinky">弯小指 1.5x</button>
+    </div>
+  </footer>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var $ = function (id) { return document.getElementById(id); };
+  var video = $("v");
+  var tip = $("video-tip");
+
+  var GESTURE_CN = {
+    ok:"OK", open_palm:"张掌", fist:"握拳", victory:"剪刀手",
+    thumb_up:"拇指朝上", point_right:"指向右", point_left:"指向左",
+    point_up:"指向上", bend_index:"弯食指", bend_middle:"弯中指",
+    bend_ring:"弯无名指", bend_pinky:"弯小指", index_up:"食指向上",
+    index_down:"食指向下", middle_up:"中指向上", unknown:"无手/未知"
+  };
+
+  /* 契约 C 的固定字段，不增删 */
+  var state = {
+    page: 1, scene: "演示翻页", playing: false, muted: false,
+    volume: 65, rate: 1.0, timerRunning: false, timerSec: 0
+  };
+  var hud = {
+    primary: "unknown", secondary: "unknown", action: "—",
+    protect: "就绪", fps: 0
+  };
+  var localTimer = false;   // 仅网页按钮演示计时时开启；收到 setState 后交还集成层
+  var lastTick = Date.now();
+
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+  function fmtTime(sec) {
+    var s = Math.max(0, Math.floor(Number(sec) || 0));
+    return ("00" + Math.floor(s / 60)).slice(-2) + ":" + ("00" + (s % 60)).slice(-2);
+  }
+  function gestureText(g) {
+    var k = String(g || "unknown");
+    return GESTURE_CN[k] ? GESTURE_CN[k] + " (" + k + ")" : k;
+  }
+  function str(v, fallback) {
+    return (v === undefined || v === null || v === "") ? fallback : String(v);
+  }
+
+  function renderHud() {
+    $("hud-primary").textContent = gestureText(hud.primary);
+    $("hud-secondary").textContent = gestureText(hud.secondary);
+    $("hud-action").textContent = str(hud.action, "—");
+    $("hud-protect").textContent = str(hud.protect, "就绪");
+    $("hud-fps").textContent = (Number(hud.fps) || 0).toFixed(1);
+  }
+
+  function renderState() {
+    var page = Math.max(1, Math.floor(Number(state.page) || 1));
+    $("scene-name").textContent = str(state.scene, "—");
+    $("slide-no").textContent = page;
+    $("slide-status").textContent = "第 " + page + " 页";
+    $("slide-scene").textContent = str(state.scene, "等待状态注入");
+    $("slide-total").textContent = str(state.scene, "演示翻页") + " · 第 " + page + " 页";
+
+    var isMedia = /媒体|播放|media/i.test(str(state.scene, ""));
+    $("tab-slide").className = "tab" + (isMedia ? "" : " active");
+    $("tab-media").className = "tab" + (isMedia ? " active" : "");
+
+    $("st-playing").textContent = state.playing ? "是" : "否";
+    $("st-muted").textContent = state.muted ? "是" : "否";
+    $("st-volume").textContent = Math.round(Number(state.volume) || 0);
+    $("st-rate").textContent = (Number(state.rate) || 1).toFixed(2) + "x";
+    $("st-timer").textContent = fmtTime(state.timerSec) +
+      (state.timerRunning ? " 计时中" : "");
+    $("pill-muted").className = "pill" + (state.muted ? " on" : "");
+    $("pill-timer").className = "pill" + (state.timerRunning ? " on" : "");
+    $("vol-range").value = clamp(Math.round(Number(state.volume) || 0), 0, 100);
+    tip.style.display = (video.src || video.currentSrc) ? "none" : "block";
+  }
+
+  function applyVideoVolume(value) {
+    var v = clamp(Number(value) || 0, 0, 100) / 100.0;
+    video.volume = v;
+    video.muted = false;
+  }
+  function applyVideoRate(value) {
+    var r = Number(value);
+    if (isFinite(r) && r > 0) { video.playbackRate = r; }
+  }
+  function tryPlay() {
+    var p = video.play();
+    if (p && typeof p.catch === "function") {
+      p.catch(function () { /* 自动播放被拦截时保持界面状态，不报错 */ });
+    }
+  }
+
+  window.gestureUI = {
+    /* state = {page:int, scene:str, playing:bool, muted:bool,
+     *          volume:int, rate:float, timerRunning:bool, timerSec:float} */
+    setState: function (s) {
+      if (!s || typeof s !== "object") { return; }
+      if (s.page !== undefined) state.page = s.page;
+      if (s.scene !== undefined) state.scene = str(s.scene, state.scene);
+      if (s.playing !== undefined) state.playing = !!s.playing;
+      if (s.muted !== undefined) state.muted = !!s.muted;
+      if (s.volume !== undefined) state.volume = clamp(Number(s.volume) || 0, 0, 100);
+      if (s.rate !== undefined) state.rate = Number(s.rate) || 1;
+      if (s.timerRunning !== undefined) state.timerRunning = !!s.timerRunning;
+      if (s.timerSec !== undefined) state.timerSec = Number(s.timerSec) || 0;
+      localTimer = false;   // 集成层注入后由后端维护计时
+      renderState();
+    },
+
+    /* hud = {primary:str, secondary:str, action:str, protect:str, fps:float} */
+    setHud: function (h) {
+      if (!h || typeof h !== "object") { return; }
+      if (h.primary !== undefined) hud.primary = h.primary;
+      if (h.secondary !== undefined) hud.secondary = h.secondary;
+      if (h.action !== undefined) hud.action = str(h.action, "—");
+      if (h.protect !== undefined) hud.protect = str(h.protect, "就绪");
+      if (h.fps !== undefined) hud.fps = Number(h.fps) || 0;
+      renderHud();
+    },
+
+    togglePlay: function () {
+      if (!video.src && !video.currentSrc) { return "novideo"; }
+      if (video.paused) {
+        tryPlay();
+        state.playing = true;
+        return "playing";
+      }
+      video.pause();
+      state.playing = false;
+      return "paused";
+    },
+
+    seek: function (delta) {
+      var d = Number(delta) || 0;
+      if (!video.src && !video.currentSrc) { return -1; }
+      var dur = isFinite(video.duration) ? video.duration : 1e9;
+      var t = clamp((video.currentTime || 0) + d, 0, dur);
+      try { video.currentTime = t; } catch (e) { /* 元数据未就绪时忽略 */ }
+      return t;
+    },
+
+    setVolume: function (value) {
+      var v = clamp(Math.round(Number(value) || 0), 0, 100);
+      state.volume = v;
+      state.muted = false;
+      applyVideoVolume(v);
+      renderState();
+      return v;
+    },
+
+    setRate: function (value) {
+      var r = Number(value);
+      if (!isFinite(r) || r <= 0) { return state.rate; }
+      state.rate = r;
+      applyVideoRate(r);
+      renderState();
+      return r;
+    },
+
+    loadVideo: function (url) {
+      if (!url) { return false; }
+      video.src = String(url);
+      video.load();
+      tryPlay();
+      video.addEventListener("loadeddata", function once() {
+        video.removeEventListener("loadeddata", once);
+        tryPlay();
+      });
+      state.playing = true;
+      state.scene = "媒体控制";
+      renderState();
+      return true;
+    }
+  };
+
+  /* 网页按钮：不依赖摄像头，点击即可演示控制链路 */
+  $("btn-play").addEventListener("click", function () {
+    var r = window.gestureUI.togglePlay();
+    if (r === "novideo") {
+      state.playing = !state.playing;
+      renderState();
+    }
+  });
+  $("btn-back").addEventListener("click", function () { window.gestureUI.seek(-5); });
+  $("btn-fwd").addEventListener("click", function () { window.gestureUI.seek(5); });
+  $("vol-range").addEventListener("input", function (e) {
+    window.gestureUI.setVolume(e.target.value);
+  });
+  Array.prototype.forEach.call(document.querySelectorAll("button[data-rate]"), function (b) {
+    b.addEventListener("click", function () { window.gestureUI.setRate(b.getAttribute("data-rate")); });
+  });
+  function toggleLocalTimer() {
+    localTimer = !localTimer;
+    state.timerRunning = localTimer;
+    hud.action = localTimer ? "计时开始" : "计时停止";
+    lastTick = Date.now();
+    renderState();
+    renderHud();
+  }
+  $("btn-timer").addEventListener("click", toggleLocalTimer);
+  $("btn-video").addEventListener("click", function () {
+    // app:// 协议由 Qt 的 QWebEngineUrlSchemeHandler 提供；普通浏览器无此资源
+    window.gestureUI.loadVideo("app://local/video.webm");
+  });
+
+  Array.prototype.forEach.call(document.querySelectorAll("button[data-shape]"), function (b) {
+    b.addEventListener("click", function () {
+      var shape = b.getAttribute("data-shape");
+      hud.primary = shape;
+      hud.secondary = "unknown";
+      hud.protect = "合成手型演示";
+      switch (shape) {
+        case "ok":
+          window.gestureUI.loadVideo("app://local/video.webm");
+          hud.action = "打开本地视频";
+          break;
+        case "fist":
+          window.gestureUI.togglePlay();
+          hud.action = "播放/暂停";
+          break;
+        case "victory":
+          toggleLocalTimer();
+          break;
+        case "open_palm":
+          state.page += 1;
+          hud.action = "下一页";
+          renderState();
+          break;
+        case "thumb_up":
+          window.gestureUI.setVolume(state.volume - 5);
+          hud.action = "音量减小";
+          break;
+        case "middle_up":
+          window.gestureUI.setVolume(state.volume + 5);
+          hud.action = "音量增大";
+          break;
+        case "index_up":
+          hud.action = "亮度上调（左侧摄像头视图）";
+          break;
+        case "index_down":
+          hud.action = "亮度下调（左侧摄像头视图）";
+          break;
+        case "bend_index": window.gestureUI.setRate(0.5); hud.action = "0.5 倍速"; break;
+        case "bend_middle": window.gestureUI.setRate(0.75); hud.action = "0.75 倍速"; break;
+        case "bend_ring": window.gestureUI.setRate(1.25); hud.action = "1.25 倍速"; break;
+        case "bend_pinky": window.gestureUI.setRate(1.5); hud.action = "1.5 倍速"; break;
+      }
+      renderHud();
+      // 供集成层按需监听（非契约要求，不影响既有接口）
+      window.dispatchEvent(new CustomEvent("gestureSynth", { detail: { shape: shape } }));
+    });
+  });
+
+  video.addEventListener("play", function () { state.playing = true; renderState(); });
+  video.addEventListener("pause", function () { state.playing = false; renderState(); });
+  video.addEventListener("error", function () {
+    tip.style.display = "block";
+    tip.textContent = "视频无法加载：请使用 VP8/VP9 编码的 webm，并由 Qt 的 app:// 提供";
+  });
+
+  setInterval(function () {
+    var now = Date.now();
+    var dt = (now - lastTick) / 1000.0;
+    lastTick = now;
+    if (localTimer && state.timerRunning) {
+      state.timerSec += dt;
+      renderState();
+    }
+  }, 200);
+
+  renderHud();
+  renderState();
+  window.dispatchEvent(new Event("gestureUIReady"));
+})();
+</script>
+</body>
+</html>
