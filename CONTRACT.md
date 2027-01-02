@@ -10,9 +10,10 @@
 
 1. **展示映射表：选定 `QT_GESTURE_MAP`（Qt 交互版）**。
    - 理由：倍速/计时/播放器控制更丰富，与网页界面配套。`GESTURE_MAP`（基础版）留作备份，不参与本次集成。
-   - **翻页的特殊性（务必看清）**：Qt 版映射表里没有 `point_right/left`，翻页由 `qt_app.py`（第 461–466 行）用"张掌右挥 + 稳定 12 帧 + 2 秒冷却"单独判定为 `next_page`。这段逻辑在集成层，**由组长保留**——别以为翻页手势丢了。
+   - **翻页的特殊性（务必看清）**：Qt 版映射表里没有 `point_right/left`，翻页由 `qt_app.py`（`tick()` 内「张掌向右挥」段）用"张掌右挥 + 稳定 12 帧 + 2 秒冷却"单独判定为 `next_page`。这段逻辑在集成层，**由组长保留**——别以为翻页手势丢了。
 2. **`index_down`（单食指向下）已补进契约 A**，原型 `classify_v2()` 会输出它，现纳入正式契约（本身不直接映射动作，用于方向拖动控制）。
 3. **认领独占文件**：见 `README.md` 的归属表，一人一类，文件不重叠。
+4. **集成现状（2027-01-02 更新）**：PR #1（后端）、PR #2（前端）已合并至 `main`；界面入口确定为 `webui/index.html`。本次仅在下方增补「契约 D」，契约 A / B / C 的字符串表与函数签名**冻结不变**。
 
 ---
 
@@ -64,7 +65,7 @@
 | `GestureDecisionEngine.update(primary, secondary)` | 算法 | 主手势名、副（确认）手势名 | 契约 B 的动作名**列表**（可为空） |
 | `apply_action(action)` | 后端 | 契约 B 的一个动作名 | 更新后的场景状态 dict |
 
-> **重要**：`read_landmarks()` 和 `apply_action(action)` 在原型里**原本不存在**——采集内联在 `main.py` 主循环、场景用的是 `scene.handle()`。这两个是本轮要**新建**的统一入口，签名见 `interfaces.py` 的接口桩。算法两个函数原型已有（`gesture_core.py` / `controller.py`），算法组负责调参与补测，不必重写。
+> **说明**：`read_landmarks()` 和 `apply_action(action)` 在原型里原本不存在（采集内联在 `main.py` 主循环、场景用的是 `scene.handle()`），已由组员三按 `interfaces.py` 的签名在 `scenes.py` 中实现并随 PR #1 合入 `main`。算法两个函数原型已有（`gesture_core.py` / `controller.py`），算法组负责调参与补测，不必重写。
 
 ### 网页侧（`window.gestureUI`，由前端在 `webui/` 里实现）
 
@@ -78,11 +79,24 @@
 
 ---
 
+## 契约 D：集成层补充（组长维护 · 2027-01-02 增补）
+
+> 本段只约定 `qt_app.py` 与网页之间的接线方式，**不修改契约 A / B / C 的字符串表与函数签名**，各组员代码无需改动。
+
+1. **呈现入口**：`qt_app.py` 通过 `app://local/index.html` 加载 `webui/index.html`；`app://` 资源由 `QWebEngineUrlSchemeHandler` 提供（`index.html` 与 `video.mp4` / `video.webm`）。`player.html` 保留作兼容备份，不作为主界面。
+2. **Python → 网页**：`qt_app.py` 按契约 C 注入 8 字段 `setState(state)` 与 5 字段 `setHud(hud)`；收到网页 `gestureUIReady` 事件时注入首帧状态。播放器控制统一走 `togglePlay` / `seek` / `setVolume` / `setRate` / `loadVideo`。
+3. **网页 → Python**：网页合成手型按钮点击时派发 `gestureSynth` 事件（`detail.shape` 为契约 A 的手势名）。`qt_app.py` 通过 `QWebChannel` 暴露 `pyBridge.onSynth(shape)` 监听，并调用 `inject_synth(shape, from_web=True)`：该按钮动作已由前端完成，Python 只绘制左侧摄像头合成骨架并同步状态镜像，**不重复执行同一动作**，避免双击式误触发。
+4. **连续方向控制（集成层扩展，契约 B 不变）**：食指上下 = 亮度、拇指左右 = 快进/快退、中指上下 = 音量、张掌右挥 = 下一页（稳定 12 帧 + 右移阈值 + 2 秒冷却）。由 `qt_app.py` 的 `tick()` 直接调用 `window.gestureUI` 与 Qt 控件实现，**不新增动作名**。
+5. **窗口自适应**：`showMaximized()` + `setMinimumSize(920, 600)`，摄像头区最小 `360×270`，不再写死 `1360×800`。
+
+---
+
 ## 归属边界（易踩坑，写死）
 
 - `qt_app.py`：**整体归组长**。界面代码都进了 `webui/`，这里只剩集成逻辑。
 - 左侧摄像头骨架绘制：保持 Qt 原样，前端不碰。
-- 右侧被控场景 + 顶部状态栏：改成网页，由前端做。
+- 右侧被控场景 + 顶部状态栏 + 底部控制与合成手型按钮：由 `webui/index.html` 提供。
+- Qt 侧只保留网页没有的「选择本地视频」按钮，其余重复按钮已撤。
 - 算法层、后端层：**照旧**，网页化不影响它们。
 
 ---
@@ -90,6 +104,6 @@
 ## 契约确认签字
 
 - [ ] 组员一（算法）：已确认契约 A / B / C 的 Python 部分
-- [ ] 组员二（前端）：已确认 `window.gestureUI` 全部方法
-- [ ] 组员三（后端）：已确认 `read_landmarks()` / `apply_action()`
-- [x] 组长：展示版本已选定并填入契约 B（`QT_GESTURE_MAP`），`index_down` 已补入契约 A（2026-12-19）
+- [x] 组员二（前端）：已确认 `window.gestureUI` 全部方法（PR #2 已合入 main）
+- [x] 组员三（后端）：已确认 `read_landmarks()` / `apply_action()`（PR #1 已合入 main）
+- [x] 组长：展示版本已选定并填入契约 B（`QT_GESTURE_MAP`），`index_down` 已补入契约 A（2026-12-19）；网页呈现与集成层补充契约 D 已完成（2027-01-02）
