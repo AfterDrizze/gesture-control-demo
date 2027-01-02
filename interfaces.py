@@ -41,27 +41,29 @@ ACTION_NAMES = [
 
 
 # ---------------------------------------------------------------------------
-# 【后端 · 待实现】采集入口
+# 【后端】采集入口
 # 输入：无（用 cv2.VideoCapture(camera, cv2.CAP_DSHOW) 打开摄像头）
 # 输出：21 个归一化关键点 [(x, y), ...]；无手或摄像头失败返回 None
-# 提示：真实逻辑可参考原型 main.py 第 64~95 行（hands.process + [(p.x, p.y) ...]）
-#       把那段从主循环里抽出来放进这个函数，主循环改成调用它。
 # 自测：python selftest_backend.py
 # ---------------------------------------------------------------------------
 def read_landmarks():
-    raise NotImplementedError("后端（组员三）请实现 read_landmarks()")
+    """读取一帧主手关键点。仅在首次读取时打开摄像头。"""
+    from scenes import camera
+    return camera.read()
 
 
 # ---------------------------------------------------------------------------
-# 【后端 · 待实现】场景执行入口
+# 【后端】场景执行入口
 # 输入：契约 B 的一个动作名字符串（ACTION_NAMES 之一）
 # 输出：更新后的场景状态 dict（至少含 page/playing/muted/volume/rate/timerRunning）
-# 提示：真实逻辑可参考原型 scenes.py 的 PresentationScene.handle / MediaScene.handle。
-#       本函数统一收口两个场景，供主循环与网页状态注入共用。
 # 自测：python selftest_backend.py
 # ---------------------------------------------------------------------------
 def apply_action(action):
-    raise NotImplementedError("后端（组员三）请实现 apply_action(action)")
+    """返回独立的网页状态快照，page 从 1 开始。未知动作不改变场景。"""
+    from scenes import backend
+    if action in ACTION_NAMES:
+        backend.handle(action)
+    return backend.snapshot()
 
 
 # ---------------------------------------------------------------------------
