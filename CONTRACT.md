@@ -103,7 +103,7 @@
 
 ## 契约确认签字
 
-- [ ] 组员一（算法）：已确认契约 A / B / C 的 Python 部分
+- [x] 组员一（算法）：已确认契约 A / B / C 的 Python 部分
 - [x] 组员二（前端）：已确认 `window.gestureUI` 全部方法（PR #2 已合入 main）
 - [x] 组员三（后端）：已确认 `read_landmarks()` / `apply_action()`（PR #1 已合入 main）
 - [x] 组长：展示版本已选定并填入契约 B（`QT_GESTURE_MAP`），`index_down` 已补入契约 A（2026-12-19）；网页呈现与集成层补充契约 D 已完成（2027-01-02）
